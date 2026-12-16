@@ -1,0 +1,36 @@
+services:
+  pqc-ok:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    command: ["-mode=pqc-ok", "-listen=:8443"]
+    ports:
+      - "18443:8443"
+
+  classical:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    command: ["-mode=classical", "-listen=:8443"]
+    ports:
+      - "18444:8443"
+
+  blackhole:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    command: ["-mode=blackhole", "-listen=:8443", "-upstream=pqc-ok:8443", "-max-bytes=1400"]
+    depends_on:
+      - pqc-ok
+    ports:
+      - "18445:8443"
+
+  dpi-block:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    command: ["-mode=dpi-block", "-listen=:8443", "-upstream=pqc-ok:8443"]
+    depends_on:
+      - pqc-ok
+    ports:
+      - "18446:8443"
