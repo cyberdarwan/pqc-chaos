@@ -1,0 +1,114 @@
+name: Live Benchmark Scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets_file:
+        description: "Path to targets file in repo"
+        required: false
+        default: "benchmarks/targets.txt"
+      concurrency:
+        description: "Concurrent workers for Pass 1"
+        required: false
+        default: "30"
+      timeout:
+        description: "Per-probe timeout (e.g. 5s)"
+        required: false
+        default: "5s"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+
+      - name: Build pqc-chaos
+        run: make build
+
+      - name: Pass 1 — Fast Differential Sweep
+        run: |
+          mkdir -p out
+          ./bin/pqc-chaos scan \
+            --file "${{ inputs.targets_file }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --timeout "${{ inputs.timeout }}" \
+            --no-bisect \
+            --json > out/pass1.json
+
+      - name: Pass 2 — Deep Bisect on Broken Middleboxes
+        run: |
+          jq -r '.results[] | select(.verdict=="FRAGMENTATION_BLACKHOLE" or .verdict=="PQC_DPI_BLOCK") | .target' out/pass1.json > out/interesting.txt
+          COUNT=$(wc -l < out/interesting.txt | tr -d ' ')
+          echo "Found $COUNT interesting middlebox/DPI targets for Pass 2 deep bisect."
+          if [ "$COUNT" -gt 0 ]; then
+            ./bin/pqc-chaos scan \
+              --file out/interesting.txt \
+              --concurrency 5 \
+              --timeout 6s \
+              --json > out/pass2_bisect.json
+          else
+            echo '{"schema_version":"v1","results":[]}' > out/pass2_bisect.json
+          fi
+
+      - name: Generate Summary Report
+        run: |
+          python3 - << 'EOF' | tee out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from collections import Counter
+
+          p1 = json.load(open("out/pass1.json"))
+          p2 = json.load(open("out/pass2_bisect.json"))
+          s = p1["summary"]
+
+          print("# `pqc-chaos` Live Benchmark Scan Summary\n")
+          print(f"- **Generated:** `{p1['generated_at']}`")
+          print(f"- **Total Targets Scanned:** `{s['total']}`\n")
+          print("| Verdict | Count | Share |")
+          print("| :--- | ---: | ---: |")
+          total = max(s["total"], 1)
+          rows = [
+              ("PQC_OK", s["pqc_ok"]),
+              ("SILENT_DOWNGRADE", s["silent_downgrade"]),
+              ("FRAGMENTATION_BLACKHOLE", s["fragmentation_blackhole"]),
+              ("PQC_DPI_BLOCK", s["pqc_dpi_block"]),
+              ("INCONCLUSIVE_RATE_LIMIT", s["inconclusive_rate_limit"]),
+              ("UNREACHABLE", s["unreachable"]),
+          ]
+          for name, cnt in rows:
+              print(f"| `{name}` | {cnt} | {cnt*100.0/total:.1f}% |")
+
+          downgrades = Counter()
+          for r in p1["results"]:
+              if r["verdict"] == "SILENT_DOWNGRADE":
+                  key = r.get("negotiated_group") or r.get("tls_version") or "unknown"
+                  downgrades[key] += 1
+          if downgrades:
+              print("\n## Silent Downgrade Breakdown")
+              for k, v in downgrades.most_common():
+                  print(f"- `{k}`: {v}")
+
+          interesting = p2.get("results", [])
+          if interesting:
+              print("\n## Pass 2 Deep Bisect — Middlebox Blackholes & DPI Blocks")
+              print("| Target | Verdict | Failure | Breakpoint | Diagnosis |")
+              print("| :--- | :--- | :--- | ---: | :--- |")
+              for r in interesting:
+                  bp = f"{r['breakpoint_bytes']} B" if r.get("breakpoint_bytes") else "-"
+                  fk = r.get("failure_kind", "-")
+                  print(f"| `{r['target']}` | `{r['verdict']}` | `{fk}` | {bp} | {r['diagnosis']} |")
+          else:
+              print("\n## Pass 2 Deep Bisect\nNo `FRAGMENTATION_BLACKHOLE` or `PQC_DPI_BLOCK` hosts detected in this run.")
+          EOF
+
+      - name: Upload Scan Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pqc-chaos-benchmark-results
+          path: out/
+          retention-days: 30
