@@ -100,6 +100,17 @@ flowchart TD
 | **`INCONCLUSIVE_RATE_LIMIT`** | Hybrid probe failed *and* the immediate baseline re-check also failed. | WAF rate-limiting, IP tarpit, or unstable network path. |
 | **`UNREACHABLE`** | DNS resolution or initial classical baseline TLS probe failed. | Host down, port closed, firewall blocking all traffic, or non-TLS port. |
 
+#### How Verdicts Are Decided (At a Glance)
+
+| Probe A *(Small ~230 B)* | Probe C *(Hybrid ~1,430 B)* | Probe B *(Padded ~1,430 B)* | Re-check A | Verdict |
+| :---: | :---: | :---: | :---: | :--- |
+| Fail | — | — | — | **`UNREACHABLE`** |
+| OK | OK (`0x11ec`) | — | — | **`PQC_OK`** |
+| OK | OK *(Classical / TLS 1.2)* | — | — | **`SILENT_DOWNGRADE`** |
+| OK | Fail | Any | Fail | **`INCONCLUSIVE_RATE_LIMIT`** |
+| OK | Fail | OK *(or both `TLS_ALERT`)* | OK | **`PQC_DPI_BLOCK`** |
+| OK | Fail *(drop / reset)* | Fail *(drop / reset)* | OK | **`FRAGMENTATION_BLACKHOLE`** *(+ bisect)* |
+
 ---
 
 ## Prerequisites & Installation
