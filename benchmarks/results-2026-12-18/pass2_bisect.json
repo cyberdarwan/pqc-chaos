@@ -1,0 +1,39 @@
+{
+  "schema_version": "v1",
+  "generated_at": "2026-12-18T08:29:05Z",
+  "summary": {
+    "total": 2,
+    "pqc_ok": 0,
+    "silent_downgrade": 0,
+    "fragmentation_blackhole": 2,
+    "pqc_dpi_block": 0,
+    "inconclusive_rate_limit": 0,
+    "unreachable": 0
+  },
+  "results": [
+    {
+      "target": "indiapost.gov.in",
+      "addr": "indiapost.gov.in:443",
+      "resolved_ip": "64.185.167.238",
+      "verdict": "FRAGMENTATION_BLACKHOLE",
+      "failure_kind": "TIMEOUT",
+      "breakpoint_bytes": 1429,
+      "baseline_rtt_ms": 3,
+      "hybrid_rtt_ms": 6000,
+      "hybrid_size_bytes": 1432,
+      "diagnosis": "Classical (210 B) OK; padded \u0026 hybrid failed (TIMEOUT) above 1428 B"
+    },
+    {
+      "target": "www.indiapost.gov.in",
+      "addr": "www.indiapost.gov.in:443",
+      "resolved_ip": "64.185.167.238",
+      "verdict": "FRAGMENTATION_BLACKHOLE",
+      "failure_kind": "TIMEOUT",
+      "breakpoint_bytes": 1429,
+      "baseline_rtt_ms": 3,
+      "hybrid_rtt_ms": 6000,
+      "hybrid_size_bytes": 1436,
+      "diagnosis": "Classical (214 B) OK; padded \u0026 hybrid failed (TIMEOUT) above 1428 B"
+    }
+  ]
+}
