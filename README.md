@@ -4,12 +4,14 @@
 
 **Diagnose *why* hybrid Post-Quantum TLS (`X25519MLKEM768`) fails in production.**
 
+[![CI](https://github.com/cyberdarwan/pqc-chaos/actions/workflows/ci.yml/badge.svg)](https://github.com/cyberdarwan/pqc-chaos/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/)
-[![RFC 10024](https://img.shields.io/badge/TLS%201.3-X25519MLKEM768%20(0x11ec)-blue)](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/)
+[![RFC 10024](https://img.shields.io/badge/RFC%2010024-X25519MLKEM768%20(0x11ec)-blue)](https://www.rfc-editor.org/info/rfc10024)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen)](#architecture--security-design)
 [![No Root Required](https://img.shields.io/badge/privileges-unprivileged-success)](#why-pqc-chaos)
 
-*Single static binary. Zero custom cryptography. Zero root privileges.*
+*Single ~2.8 MB static binary. Zero custom cryptography. Zero root privileges.*
 
 </div>
 
@@ -17,7 +19,7 @@
 
 ## Overview
 
-Upgrading TLS 1.3 to hybrid Post-Quantum key exchange (**`X25519MLKEM768`**, group ID `0x11ec`) increases the size of a TLS `ClientHello` from **~250 bytes** to **~1,420–1,500+ bytes**—often splitting it across multiple TCP segments.
+Upgrading TLS 1.3 to hybrid Post-Quantum key exchange (**`X25519MLKEM768`**, group ID `0x11ec`, standardized in [RFC 10024](https://www.rfc-editor.org/info/rfc10024)) increases the size of a TLS `ClientHello` from **~250 bytes** to **~1,420–1,500+ bytes**—often splitting it across multiple TCP segments.
 
 When legacy firewalls, load balancers, or DPI appliances sit in front of your infrastructure, hybrid TLS fails in ways that standard tools (`openssl s_client`, `curl`) only report as a cryptic timeout or connection reset:
 
@@ -27,18 +29,9 @@ When legacy firewalls, load balancers, or DPI appliances sit in front of your in
 
 **`pqc-chaos`** isolates which exact failure occurred—and if a middlebox is dropping packets by size, binary-searches the exact failing byte threshold.
 
-```text
-$ pqc-chaos scan --file targets.txt --concurrency 20 --timeout 5s
+![pqc-chaos scanning the 4-endpoint local middlebox lab](assets/demo.gif)
 
-TARGET                  VERDICT                  NEGOTIATED      BREAKPOINT  DIAGNOSIS
-cloudflare.com          PQC_OK                   X25519MLKEM768  -           Hybrid TLS negotiated (26ms)
-kernel.org              SILENT_DOWNGRADE         X25519          -           Server ignored 0x11ec; fell back cleanly to X25519
-mit.edu                 SILENT_DOWNGRADE         TLS 1.2         -           Server negotiated TLS 1.2 (no TLS 1.3 PQC support)
-127.0.0.1:18445         FRAGMENTATION_BLACKHOLE  TIMEOUT         1401 B      Classical (228 B) OK; padded & hybrid failed (TIMEOUT) above 1400 B
-127.0.0.1:18446         PQC_DPI_BLOCK            TCP_RST         -           Padded classical (1426 B) succeeded; hybrid 0x11ec failed (TCP_RST)
-
-Summary: 5 scanned | 1 PQC_OK | 2 SILENT_DOWNGRADE | 1 FRAGMENTATION_BLACKHOLE | 1 PQC_DPI_BLOCK | 0 INCONCLUSIVE | 0 UNREACHABLE
-```
+*Captured against the included 4-endpoint [local middlebox lab](#local-middlebox-lab): clean hybrid TLS, silent downgrade, a 1,400 B fragmentation blackhole (bisected to `1401 B`), and a `0x11ec` DPI reset, exiting with code `2` via `--fail-on`.*
 
 ---
 
@@ -52,6 +45,21 @@ Summary: 5 scanned | 1 PQC_OK | 2 SILENT_DOWNGRADE | 1 FRAGMENTATION_BLACKHOLE |
 | Guards against WAF rate-limit / tarpit false positives | No | No | **Yes (baseline re-check)** |
 | Pins DNS to one IP across all probes per target | No | Rarely | **Yes** |
 | Runs unprivileged on macOS & Linux (no `CAP_NET_RAW`) | Yes | Yes | **Yes** |
+
+---
+
+## Real-World Benchmark (435 Public Endpoints)
+
+To test `pqc-chaos` on real infrastructure, we ran a 2-pass sweep against [`benchmarks/targets.txt`](benchmarks/targets.txt) (`435` curated public TLS endpoints across tech/CDN, open source, government, banking/telecom, and universities) on **2026-12-18** via GitHub Actions (`ubuntu-latest`, single cloud vantage point):
+
+![435-endpoint PQC TLS benchmark breakdown](assets/benchmark-2026-12-18.png)
+
+* **279 `PQC_OK`** (64.1% of all / **68.0%** of 410 reachable)
+* **129 `SILENT_DOWNGRADE`** (29.7%): `73` X25519, `47` TLS 1.2, `9` P-256 — including `github.com`, `api.github.com`, `amazon.com`, `api.stripe.com`, and `login.microsoftonline.com` (`P-256`), while `raw.githubusercontent.com` negotiated `X25519MLKEM768`
+* **2 `FRAGMENTATION_BLACKHOLE`** (0.5%): `indiapost.gov.in` and `www.indiapost.gov.in` (both resolved to `64.185.167.238`) answered 210–214 B classical baselines in `3 ms`, then timed out on both padded classical and hybrid `ClientHello`s above `1,428 B` (**exact breakpoint: `1,429 B`**)
+* **0 `PQC_DPI_BLOCK`**, **0 `INCONCLUSIVE_RATE_LIMIT`**, **25 `UNREACHABLE`** (5.7%)
+
+Full category tables and raw JSON artifacts: [`benchmarks/results-2026-12-18/summary.md`](benchmarks/results-2026-12-18/summary.md) · [`pass1.json`](benchmarks/results-2026-12-18/pass1.json) · [`pass2_bisect.json`](benchmarks/results-2026-12-18/pass2_bisect.json).
 
 ---
 
@@ -143,14 +151,18 @@ flowchart TD
 
 </details>
 
-### Option 1: Install Directly with `go install`
+### Option 1: Download a Prebuilt Binary *(Recommended — No Go Required)*
+
+Download the latest static archive for Linux or macOS (`amd64` / `arm64`) from the [GitHub Releases](https://github.com/cyberdarwan/pqc-chaos/releases) page and verify its SHA-256 checksum:
 
 ```bash
-go install github.com/cyberdarwan/pqc-chaos/cmd/pqc-chaos@latest
-pqc-chaos version
+# Example for Linux amd64 (adjust OS/arch and version as needed)
+curl -fsSLO https://github.com/cyberdarwan/pqc-chaos/releases/latest/download/pqc-chaos_0.1.0_linux_amd64.tar.gz
+curl -fsSLO https://github.com/cyberdarwan/pqc-chaos/releases/latest/download/checksums.txt
+grep pqc-chaos_0.1.0_linux_amd64.tar.gz checksums.txt | sha256sum -c -
+tar -xzf pqc-chaos_0.1.0_linux_amd64.tar.gz pqc-chaos
+./pqc-chaos version
 ```
-
-*(Ensure `$(go env GOPATH)/bin` is on your `PATH`.)*
 
 ### Option 2: Build from Source
 
@@ -160,6 +172,15 @@ cd pqc-chaos
 make build
 ./bin/pqc-chaos version
 ```
+
+### Option 3: `go install`
+
+```bash
+go install github.com/cyberdarwan/pqc-chaos/cmd/pqc-chaos@latest
+pqc-chaos version
+```
+
+*(Ensure `$(go env GOPATH)/bin` is on your `PATH`. Because this repository uses Git's SHA-256 object format, older Go toolchains / `proxy.golang.org` may reject `go install` with `mismatched algorithms: client sha1; server sha256` — if you hit that, use Option 1 or Option 2, or `GOPROXY=direct GONOSUMDB=github.com/cyberdarwan/pqc-chaos` on Go 1.25+.)*
 
 ---
 
@@ -274,6 +295,8 @@ make lab-down
 
 ```text
 pqc-chaos/
+├── assets/              # Demo terminal GIF and benchmark chart
+├── benchmarks/          # Curated target list & published scan snapshots
 ├── cmd/pqc-chaos/       # CLI entrypoint, interspersed flag parser, CI exit codes
 ├── internal/
 │   ├── tlshello/        # TLS 1.3 ClientHello framer (RFC 10024 + RFC 7685) & ServerHello parser
@@ -305,3 +328,9 @@ make build
 * **Direct TCP only:** Uses the system DNS resolver and direct TCP connections; HTTP/SOCKS5 egress proxy support and explicit `-4`/`-6` IP-family flags are not yet implemented.
 * **Userspace lab simulation:** `lab/middlebox` enforces byte thresholds in a userspace TCP proxy rather than kernel `iptables`/`tc netem` so the lab runs rootless on both macOS and Linux.
 * **Benchmarking note:** For authentic internet middlebox measurements, run `pqc-chaos` from a direct internet connection rather than behind a corporate proxy or sandboxed cloud egress gateway.
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
